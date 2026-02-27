@@ -1,0 +1,402 @@
+"""
+БОТ №7 - Регистрация пользователей
+Собирает юзернеймы и сохраняет в базу данных
+"""
+
+import requests
+import time
+import sqlite3
+from datetime import datetime
+
+# ==================== НАСТРОЙКИ ====================
+REG_TOKEN = "8215837698:AAFbYZYUfi9P_HQnhVYWf6B9OhLxXySMvrE"
+ADMIN_ID = 8169471715
+LOGGER_TOKEN = "8402021903:AAE3h7O8VKvO5KsEcY6VdMNaxmb50KBxx34"
+
+# ==================== БАЗА ДАННЫХ ====================
+def init_db():
+    """Создаёт базу данных для регистрации"""
+    conn = sqlite3.connect('registration.db')
+    c = conn.cursor()
+    
+    # Таблица зарегистрированных пользователей
+    c.execute('''CREATE TABLE IF NOT EXISTS registered_users
+                 (user_id INTEGER PRIMARY KEY,
+                  username TEXT,
+                  first_name TEXT,
+                  last_name TEXT,
+                 注册_time TEXT,
+                  last_active TEXT,
+                  status TEXT DEFAULT 'active')''')
+    
+    # Таблица ожидающих регистрации
+    c.execute('''CREATE TABLE IF NOT EXISTS pending
+                 (user_id INTEGER PRIMARY KEY,
+                  chat_id INTEGER,
+                  request_time TEXT)''')
+    
+    conn.commit()
+    conn.close()
+    print("✅ База данных регистрации создана")
+
+# ==================== ФУНКЦИИ ДЛЯ РАБОТЫ С БАЗОЙ ====================
+def add_user(user_id, username, first_name, last_name):
+    """Добавляет пользователя в базу"""
+    conn = sqlite3.connect('registration.db')
+    c = conn.cursor()
+    
+    now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    
+    c.execute('''INSERT OR REPLACE INTO registered_users 
+                 (user_id, username, first_name, last_name, 注册_time, last_active)
+                 VALUES (?, ?, ?, ?, ?, ?)''',
+              (user_id, username, first_name, last_name, now, now))
+    
+    conn.commit()
+    conn.close()
+    
+    # Отправляем уведомление админу
+    send_admin_notification(user_id, username, first_name)
+
+def is_registered(user_id):
+    """Проверяет, зарегистрирован ли пользователь"""
+    conn = sqlite3.connect('registration.db')
+    c = conn.cursor()
+    
+    c.execute('SELECT * FROM registered_users WHERE user_id = ?', (user_id,))
+    result = c.fetchone()
+    
+    conn.close()
+    return result is not None
+
+def add_pending(user_id, chat_id):
+    """Добавляет пользователя в список ожидания"""
+    conn = sqlite3.connect('registration.db')
+    c = conn.cursor()
+    
+    now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    
+    c.execute('''INSERT OR REPLACE INTO pending 
+                 (user_id, chat_id, request_time)
+                 VALUES (?, ?, ?)''',
+              (user_id, chat_id, now))
+    
+    conn.commit()
+    conn.close()
+
+def remove_pending(user_id):
+    """Удаляет пользователя из списка ожидания"""
+    conn = sqlite3.connect('registration.db')
+    c = conn.cursor()
+    
+    c.execute('DELETE FROM pending WHERE user_id = ?', (user_id,))
+    
+    conn.commit()
+    conn.close()
+
+def is_pending(user_id):
+    """Проверяет, ожидает ли пользователь регистрации"""
+    conn = sqlite3.connect('registration.db')
+    c = conn.cursor()
+    
+    c.execute('SELECT * FROM pending WHERE user_id = ?', (user_id,))
+    result = c.fetchone()
+    
+    conn.close()
+    return result is not None
+
+# ==================== ОТПРАВКА СООБЩЕНИЙ ====================
+def send_message(chat_id, text, keyboard=None):
+    """Отправляет сообщение пользователю"""
+    try:
+        url = f"https://api.telegram.org/bot{REG_TOKEN}/sendMessage"
+        data = {
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "HTML"
+        }
+        if keyboard:
+            data["reply_markup"] = json.dumps(keyboard)
+        
+        requests.post(url, json=data, timeout=5)
+    except Exception as e:
+        print(f"Ошибка отправки: {e}")
+
+def send_admin_notification(user_id, username, first_name):
+    """Отправляет уведомление админу о новой регистрации"""
+    try:
+        url = f"https://api.telegram.org/bot{LOGGER_TOKEN}/sendMessage"
+        
+        text = f"""
+🎉 <b>НОВАЯ РЕГИСТРАЦИЯ!</b>
+
+🆔 ID: <code>{user_id}</code>
+👤 Username: @{username}
+📝 Имя: {first_name}
+🕐 Время: {datetime.now().strftime('%H:%M:%S')}
+📅 Дата: {datetime.now().strftime('%d.%m.%Y')}
+
+✅ Пользователь зарегистрирован
+        """
+        
+        data = {"chat_id": ADMIN_ID, "text": text, "parse_mode": "HTML"}
+        requests.post(url, json=data, timeout=5)
+    except:
+        pass
+
+# ==================== КЛАВИАТУРЫ ====================
+def get_register_keyboard():
+    """Клавиатура для регистрации"""
+    keyboard = {
+        "inline_keyboard": [
+            [{"text": "✅ ЗАРЕГИСТРИРОВАТЬСЯ", "callback_data": "register"}],
+            [{"text": "❓ Что это?", "callback_data": "info"}]
+        ]
+    }
+    return keyboard
+
+def get_main_keyboard():
+    """Главное меню после регистрации"""
+    keyboard = {
+        "inline_keyboard": [
+            [{"text": "📋 Мой профиль", "callback_data": "profile"}],
+            [{"text": "🔑 Получить доступ", "callback_data": "access"}],
+            [{"text": "📞 Помощь", "callback_data": "help"}]
+        ]
+    }
+    return keyboard
+
+# ==================== ОБРАБОТКА СООБЩЕНИЙ ====================
+def handle_message(message):
+    """Обрабатывает входящие сообщения"""
+    chat_id = message["chat"]["id"]
+    user_id = message["from"]["id"]
+    username = message["from"].get("username", "")
+    first_name = message["from"].get("first_name", "")
+    last_name = message["from"].get("last_name", "")
+    text = message.get("text", "")
+    
+    # Проверяем, зарегистрирован ли пользователь
+    if is_registered(user_id):
+        # Если зарегистрирован - показываем главное меню
+        if text == "/start":
+            send_message(chat_id, 
+                f"👋 С возвращением, {first_name}!\n\nВыбери действие:", 
+                get_main_keyboard())
+        return
+    
+    # Если не зарегистрирован
+    if text == "/start":
+        welcome_text = f"""
+👋 <b>Привет, {first_name}!</b>
+
+Для доступа к боту необходимо зарегистрироваться.
+
+📝 <b>Что даёт регистрация:</b>
+• Доступ ко всем конфигам
+• Личный кабинет
+• Техподдержка
+• Уведомления о новых конфигах
+
+👇 Нажми кнопку ниже чтобы продолжить
+        """
+        send_message(chat_id, welcome_text, get_register_keyboard())
+    
+    # Обработка ответа с юзернеймом
+    elif is_pending(user_id):
+        if text and len(text) > 2:
+            # Очищаем текст от @
+            new_username = text.replace('@', '').strip()
+            
+            # Регистрируем пользователя
+            add_user(user_id, new_username, first_name, last_name)
+            remove_pending(user_id)
+            
+            success_text = f"""
+✅ <b>Регистрация завершена!</b>
+
+Спасибо, @{new_username}!
+Теперь ты можешь пользоваться ботом.
+
+👇 Выбери действие:
+            """
+            send_message(chat_id, success_text, get_main_keyboard())
+        else:
+            send_message(chat_id, "❌ Пожалуйста, напиши корректный юзернейм (минимум 3 символа)")
+
+# ==================== ОБРАБОТКА НАЖАТИЙ КНОПОК ====================
+def handle_callback(callback):
+    """Обрабатывает нажатия на кнопки"""
+    callback_id = callback["id"]
+    chat_id = callback["message"]["chat"]["id"]
+    message_id = callback["message"]["message_id"]
+    user_id = callback["from"]["id"]
+    data = callback["data"]
+    
+    # Отвечаем на callback
+    try:
+        url = f"https://api.telegram.org/bot{REG_TOKEN}/answerCallbackQuery"
+        requests.post(url, json={"callback_query_id": callback_id, "text": "⏳"})
+    except:
+        pass
+    
+    if data == "register":
+        # Запрашиваем юзернейм
+        add_pending(user_id, chat_id)
+        send_message(chat_id, """
+📝 <b>Регистрация</b>
+
+Пожалуйста, напиши свой юзернейм из Telegram.
+
+📌 <b>Как узнать юзернейм:</b>
+1. Открой настройки Telegram
+2. Нажми на своё имя
+3. В поле "Username" введи любой ник
+
+Пример: <code>@example</code> или просто <code>example</code>
+        """)
+    
+    elif data == "info":
+        info_text = """
+❓ <b>Что такое регистрация?</b>
+
+Регистрация нужна чтобы:
+• Мы знали, кто пользуется ботом
+• Отслеживать статистику
+• Предотвращать злоупотребления
+• Улучшать качество сервиса
+
+<b>Твои данные в безопасности!</b>
+Мы не передаём их третьим лицам.
+        """
+        send_message(chat_id, info_text, get_register_keyboard())
+    
+    elif data == "profile":
+        # Показываем профиль
+        conn = sqlite3.connect('registration.db')
+        c = conn.cursor()
+        c.execute('''SELECT username, first_name, 注册_time FROM registered_users 
+                     WHERE user_id = ?''', (user_id,))
+        user = c.fetchone()
+        conn.close()
+        
+        if user:
+            username, first_name, reg_time = user
+            profile_text = f"""
+📋 <b>ТВОЙ ПРОФИЛЬ</b>
+
+👤 Имя: {first_name}
+🔑 Username: @{username}
+🆔 ID: <code>{user_id}</code>
+📅 Зарегистрирован: {reg_time}
+            """
+            send_message(chat_id, profile_text, get_main_keyboard())
+    
+    elif data == "access":
+        send_message(chat_id, 
+            "🔑 <b>Доступ получен!</b>\n\nИспользуй основного бота: @YourMainBot",
+            get_main_keyboard())
+    
+    elif data == "help":
+        help_text = """
+📞 <b>Помощь</b>
+
+Если у тебя возникли проблемы:
+• Напиши админу: @admin
+• Или воспользуйся ботом поддержки
+
+<b>Частые вопросы:</b>
+• Как получить конфиги?
+• Почему не работает?
+• Как обновить?
+
+Ответы ищи в @YourMainBot
+        """
+        send_message(chat_id, help_text, get_main_keyboard())
+
+# ==================== СТАТИСТИКА ДЛЯ АДМИНА ====================
+def get_stats():
+    """Получает статистику регистраций"""
+    conn = sqlite3.connect('registration.db')
+    c = conn.cursor()
+    
+    c.execute("SELECT COUNT(*) FROM registered_users")
+    total = c.fetchone()[0]
+    
+    c.execute("SELECT COUNT(*) FROM pending")
+    pending = c.fetchone()[0]
+    
+    c.execute('''SELECT user_id, username, 注册_time FROM registered_users 
+                 ORDER BY 注册_time DESC LIMIT 5''')
+    last = c.fetchall()
+    
+    conn.close()
+    
+    stats = f"""
+📊 <b>СТАТИСТИКА РЕГИСТРАЦИЙ</b>
+
+👥 Всего зарегистрировано: {total}
+⏳ Ожидают регистрации: {pending}
+
+📝 <b>Последние 5:</b>
+"""
+    for uid, uname, reg_time in last:
+        stats += f"• {reg_time[:16]} - @{uname} ({uid})\n"
+    
+    return stats
+
+# ==================== ОСНОВНОЙ ЦИКЛ ====================
+def main():
+    print("=" * 50)
+    print("🤖 БОТ №7 - РЕГИСТРАЦИЯ ПОЛЬЗОВАТЕЛЕЙ")
+    print("=" * 50)
+    print(f"Токен: {REG_TOKEN[:10]}...")
+    print("Нажми Ctrl+C для остановки")
+    print("=" * 50)
+    
+    init_db()
+    
+    last_update_id = 0
+    
+    while True:
+        try:
+            url = f"https://api.telegram.org/bot{REG_TOKEN}/getUpdates"
+            response = requests.get(url, params={
+                "offset": last_update_id + 1,
+                "timeout": 30
+            }, timeout=35)
+            
+            data = response.json()
+            
+            if data.get("ok"):
+                for update in data.get("result", []):
+                    last_update_id = update["update_id"]
+                    
+                    if "message" in update:
+                        # Проверяем, админ ли это
+                        if update["message"]["from"]["id"] == ADMIN_ID:
+                            text = update["message"].get("text", "")
+                            if text == "/stats":
+                                send_message(ADMIN_ID, get_stats())
+                            elif text == "/start":
+                                send_message(ADMIN_ID, "👋 Админ-панель\n/stats - статистика")
+                        else:
+                            handle_message(update["message"])
+                    
+                    elif "callback_query" in update:
+                        handle_callback(update["callback_query"])
+            
+            time.sleep(1)
+            
+        except KeyboardInterrupt:
+            print("\n👋 Бот остановлен")
+            break
+        except Exception as e:
+            print(f"❌ Ошибка: {e}")
+            time.sleep(5)
+
+# Добавляем json для клавиатур
+import json
+
+if __name__ == "__main__":
+    main()

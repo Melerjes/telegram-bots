@@ -1,0 +1,7 @@
+bot1: python bot1.py
+bot2: python bot2.py
+bot3: python bot3_monitor.py
+bot4: python bot4_searcher.py
+bot5: python bot5_notifier.py
+bot6: python bot6_support.py
+bot7: python bot7_registration.py

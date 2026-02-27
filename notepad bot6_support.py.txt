@@ -1,0 +1,333 @@
+"""
+БОТ №6 - Техподдержка
+Отвечает на частые вопросы и помогает пользователям
+"""
+
+import requests
+import time
+import sqlite3
+from datetime import datetime
+import re
+
+# ==================== НАСТРОЙКИ ====================
+SUPPORT_TOKEN = "ТОКЕН_ДЛЯ_БОТА_ПОДДЕРЖКИ"  # Создай нового бота у @BotFather
+ADMIN_ID = 8169471715
+MAIN_BOT_TOKEN = "8606818356:AAFK99OsW_JjmFMBmJq0KE_oWQn0GyZo5s0"
+LOGGER_TOKEN = "8402021903:AAE3h7O8VKvO5KsEcY6VdMNaxmb50KBxx34"
+
+# ==================== БАЗА ЗНАНИЙ ====================
+FAQ = {
+    "как установить": """
+📱 <b>Как установить v2rayNG:</b>
+
+1. Открой Google Play
+2. Найди "v2rayNG"
+3. Установи приложение
+4. Открой его
+    """,
+    
+    "как добавить конфиг": """
+📝 <b>Как добавить конфиг:</b>
+
+1. Скопируй конфиг из бота
+2. Открой v2rayNG
+3. Нажми на кнопку "+" вверху
+4. Выбери "Import from clipboard"
+5. Конфиг добавится автоматически
+    """,
+    
+    "как подключиться": """
+🔌 <b>Как подключиться:</b>
+
+1. В v2rayNG нажми на добавленный конфиг
+2. Внизу появится кнопка "V"
+3. Нажми на неё
+4. Жди когда загорится зелёным
+    """,
+    
+    "не работает": """
+❓ <b>Если конфиг не работает:</b>
+
+1. Попробуй другой конфиг
+2. Проверь подключение к интернету
+3. Перезапусти v2rayNG
+4. Выбери другой протокол в настройках
+    """,
+    
+    "игры": """
+🎮 <b>Для игр (Brawl Stars, Tanks Blitz):</b>
+
+1. Используй кнопку "🎮 Для игр" в боте
+2. Выбирай сервера ближе к твоему региону
+3. Должен быть низкий пинг
+    """,
+    
+    "ютуб без рекламы": """
+▶️ <b>YouTube без рекламы:</b>
+
+1. Используй кнопку "▶️ YouTube" в боте
+2. Добавь конфиг в v2rayNG
+3. Подключись и смотри YouTube без рекламы
+    """,
+    
+    "тик ток без рекламы": """
+🎵 <b>TikTok без рекламы:</b>
+
+1. Используй кнопку "🎵 TikTok" в боте
+2. Конфиги специально оптимизированы
+3. Реклама будет отключена автоматически
+    """,
+    
+    "инстаграм": """
+📸 <b>Instagram если заблокирован:</b>
+
+1. Используй кнопку "📸 Instagram" в боте
+2. Выбери любой конфиг
+3. После подключения Instagram будет доступен
+    """,
+}
+
+# ==================== БАЗА ДАННЫХ ====================
+def init_db():
+    conn = sqlite3.connect('support.db')
+    c = conn.cursor()
+    
+    # Таблица обращений
+    c.execute('''CREATE TABLE IF NOT EXISTS tickets
+                 (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  user_id INTEGER,
+                  username TEXT,
+                  question TEXT,
+                  answer TEXT,
+                  status TEXT DEFAULT 'open',
+                  created TEXT,
+                  closed TEXT)''')
+    
+    # Таблица частоты вопросов
+    c.execute('''CREATE TABLE IF NOT EXISTS faq_stats
+                 (question TEXT PRIMARY KEY,
+                  count INTEGER DEFAULT 0)''')
+    
+    conn.commit()
+    conn.close()
+    print("✅ База данных поддержки создана")
+
+# ==================== ПОИСК ОТВЕТА ====================
+def find_answer(question):
+    """Ищет ответ на вопрос в базе знаний"""
+    question = question.lower().strip()
+    
+    # Ищем по ключевым словам
+    keywords = {
+        "установк": "как установить",
+        "скачат": "как установить",
+        "загруз": "как установить",
+        "добав": "как добавить конфиг",
+        "импорт": "как добавить конфиг",
+        "подключ": "как подключиться",
+        "не работ": "не работает",
+        "ошибк": "не работает",
+        "игр": "игры",
+        "brawl": "игры",
+        "tanks": "игры",
+        "ютуб": "ютуб без рекламы",
+        "youtube": "ютуб без рекламы",
+        "тик": "тик ток без рекламы",
+        "tiktok": "тик ток без рекламы",
+        "инст": "инстаграм",
+        "instagram": "инстаграм",
+    }
+    
+    for word, faq_key in keywords.items():
+        if word in question:
+            # Обновляем статистику
+            conn = sqlite3.connect('support.db')
+            c = conn.cursor()
+            c.execute('''INSERT INTO faq_stats (question, count)
+                         VALUES (?, 1)
+                         ON CONFLICT(question) DO UPDATE SET
+                         count = count + 1''', (faq_key,))
+            conn.commit()
+            conn.close()
+            
+            return FAQ.get(faq_key)
+    
+    return None
+
+# ==================== ОТПРАВКА СООБЩЕНИЙ ====================
+def send_message(chat_id, text):
+    """Отправляет сообщение пользователю"""
+    try:
+        url = f"https://api.telegram.org/bot{SUPPORT_TOKEN}/sendMessage"
+        data = {
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "HTML"
+        }
+        requests.post(url, json=data, timeout=5)
+    except:
+        pass
+
+def forward_to_admin(user_id, username, question):
+    """Пересылает вопрос админу если нет ответа"""
+    try:
+        url = f"https://api.telegram.org/bot{LOGGER_TOKEN}/sendMessage"
+        text = f"""
+📞 <b>НУЖНА ПОМОЩЬ АДМИНА!</b>
+
+👤 Пользователь: @{username}
+🆔 ID: {user_id}
+❓ Вопрос: {question}
+
+Ответь пользователю в личку
+        """
+        data = {"chat_id": ADMIN_ID, "text": text, "parse_mode": "HTML"}
+        requests.post(url, json=data, timeout=5)
+    except:
+        pass
+
+# ==================== СОЗДАНИЕ ТИКЕТА ====================
+def create_ticket(user_id, username, question, answer=None):
+    """Создаёт запись об обращении"""
+    conn = sqlite3.connect('support.db')
+    c = conn.cursor()
+    
+    now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    status = 'closed' if answer else 'open'
+    
+    c.execute('''INSERT INTO tickets 
+                 (user_id, username, question, answer, status, created)
+                 VALUES (?, ?, ?, ?, ?, ?)''',
+              (user_id, username, question, answer, status, now))
+    
+    conn.commit()
+    conn.close()
+
+# ==================== ОБРАБОТКА СООБЩЕНИЙ ====================
+def handle_message(message):
+    """Обрабатывает входящие сообщения"""
+    chat_id = message["chat"]["id"]
+    user_id = message["from"]["id"]
+    username = message["from"].get("username", "нет_юзернейма")
+    text = message.get("text", "")
+    
+    print(f"\n📨 Вопрос от @{username}: {text}")
+    
+    # Команда /start
+    if text == "/start":
+        welcome = """
+👋 <b>БОТ ПОДДЕРЖКИ</b>
+
+Я помогу ответить на вопросы о VPN конфигах.
+
+❓ <b>Частые вопросы:</b>
+• Как установить v2rayNG?
+• Как добавить конфиг?
+• Как подключиться?
+• Не работает конфиг
+• Вопросы по играм
+• YouTube без рекламы
+• TikTok без рекламы
+• Instagram
+
+Просто напиши свой вопрос!
+        """
+        send_message(chat_id, welcome)
+        return
+    
+    # Ищем ответ
+    answer = find_answer(text)
+    
+    if answer:
+        # Нашли ответ в базе
+        send_message(chat_id, answer)
+        create_ticket(user_id, username, text, answer)
+        print(f"✅ Ответ найден автоматически")
+    else:
+        # Нет ответа - пересылаем админу
+        send_message(chat_id, """
+❓ Я не нашёл ответ на твой вопрос.
+
+👨‍💻 Твой вопрос отправлен администратору.
+Он ответит тебе в ближайшее время!
+        """)
+        forward_to_admin(user_id, username, text)
+        create_ticket(user_id, username, text)
+        print(f"⚠️ Вопрос переслан админу")
+
+# ==================== СТАТИСТИКА ДЛЯ АДМИНА ====================
+def get_stats():
+    """Получает статистику поддержки"""
+    conn = sqlite3.connect('support.db')
+    c = conn.cursor()
+    
+    c.execute("SELECT COUNT(*) FROM tickets")
+    total = c.fetchone()[0]
+    
+    c.execute("SELECT COUNT(*) FROM tickets WHERE status = 'open'")
+    open_tickets = c.fetchone()[0]
+    
+    c.execute("SELECT question, count FROM faq_stats ORDER BY count DESC LIMIT 5")
+    top_faq = c.fetchall()
+    
+    conn.close()
+    
+    stats = f"""
+📊 <b>СТАТИСТИКА ПОДДЕРЖКИ</b>
+
+📝 Всего обращений: {total}
+⏳ Открытых: {open_tickets}
+
+❓ <b>Частые вопросы:</b>
+"""
+    for q, c in top_faq:
+        stats += f"• {q}: {c} раз\n"
+    
+    return stats
+
+# ==================== ЗАПУСК ====================
+def main():
+    print("=" * 50)
+    print("🤖 БОТ №6 - ТЕХПОДДЕРЖКА")
+    print("=" * 50)
+    print(f"Токен: {SUPPORT_TOKEN[:10]}...")
+    print("Нажми Ctrl+C для остановки")
+    print("=" * 50)
+    
+    init_db()
+    
+    last_update_id = 0
+    
+    while True:
+        try:
+            url = f"https://api.telegram.org/bot{SUPPORT_TOKEN}/getUpdates"
+            response = requests.get(url, params={
+                "offset": last_update_id + 1,
+                "timeout": 30
+            }, timeout=35)
+            
+            data = response.json()
+            
+            if data.get("ok"):
+                for update in data.get("result", []):
+                    last_update_id = update["update_id"]
+                    
+                    if "message" in update:
+                        # Если сообщение от админа - показываем статистику
+                        if update["message"]["from"]["id"] == ADMIN_ID:
+                            if update["message"].get("text") == "/stats":
+                                send_message(ADMIN_ID, get_stats())
+                        else:
+                            handle_message(update["message"])
+            
+            time.sleep(1)
+            
+        except KeyboardInterrupt:
+            print("\n👋 Бот поддержки остановлен")
+            break
+        except Exception as e:
+            print(f"❌ Ошибка: {e}")
+            time.sleep(5)
+
+if __name__ == "__main__":
+    main()
